@@ -2,6 +2,7 @@
 > Unofficial fork of [ViaVersion/ViaFabricPlus](https://github.com/ViaVersion/ViaFabricPlus) with a built-in auto updater.
 > On launch it checks upstream's newest commit for your Minecraft version, asks on the title screen, builds the source in
 > a temp folder and swaps the jar when the game closes. The replaced jar is kept as `mods/ViaFabricPlus.jar.old`.
+> If an updated version crashes on startup, the previous jar is put back and that build is not offered again.
 > Updates are upstream's source plus the `updater` package of this fork. Do not report issues with this fork upstream.
 
 <!--suppress HtmlDeprecatedAttribute -->

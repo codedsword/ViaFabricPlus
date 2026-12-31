@@ -27,10 +27,10 @@ import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
-import net.fabricmc.loader.api.metadata.ModOrigin;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.client.gui.screens.ConfirmScreen;
@@ -47,13 +47,19 @@ public final class UpdaterMod implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        ModContainer vfp = FabricLoader.getInstance().getModContainer("viafabricplus").orElse(null);
-        if (vfp == null || vfp.getOrigin().getKind() != ModOrigin.Kind.PATH || !Files.isRegularFile(vfp.getOrigin().getPaths().getFirst())) {
-            LOGGER.info("No ViaFabricPlus jar in the mods folder, nothing to update");
+        ModContainer vfp = FabricLoader.getInstance().getModContainer("viafabricplus").orElseThrow();
+        Path installed = CrashGuard.installedJar();
+        if (installed == null) {
+            LOGGER.info("ViaFabricPlus is not a jar in the mods folder, not checking for updates");
             return;
         }
 
+        ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> CrashGuard.started(installed));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            if (Game.loading(mc)) {
+                return;
+            }
+            CrashGuard.started(installed);
             Function<Screen, Screen> next = pending;
             if (next != null && Game.screen(mc) instanceof TitleScreen title) {
                 pending = null;
@@ -66,8 +72,11 @@ public final class UpdaterMod implements ClientModInitializer {
                 Updater.Update update = Updater.check(vfp.getMetadata());
                 if (update == null) {
                     LOGGER.info("ViaFabricPlus is up to date");
+                } else if (Files.exists(CrashGuard.failed(installed, update.jar()))) {
+                    LOGGER.warn("Not offering ViaFabricPlus {}, it crashed on startup before. Delete {} to try again",
+                        update.stampedVersion(), CrashGuard.failed(installed, update.jar()));
                 } else {
-                    pending = title -> askToUpdate(title, vfp, update);
+                    pending = title -> askToUpdate(title, vfp, installed, update);
                 }
             } catch (Exception e) {
                 LOGGER.warn("Could not check for ViaFabricPlus updates", e);
@@ -75,13 +84,13 @@ public final class UpdaterMod implements ClientModInitializer {
         });
     }
 
-    private Screen askToUpdate(Screen title, ModContainer vfp, Updater.Update update) {
+    private Screen askToUpdate(Screen title, ModContainer vfp, Path installed, Updater.Update update) {
         String commits = update.commits() < 0 ? "" : ", " + update.commits() + " new commit" + (update.commits() == 1 ? "" : "s");
         return new ConfirmScreen(yes -> {
             Game.setScreen(Minecraft.getInstance(), title);
             if (yes) {
                 toast("Updating ViaFabricPlus", "Building it takes a few minutes, keep playing");
-                background(() -> update(vfp.getOrigin().getPaths().getFirst(), update));
+                background(() -> update(installed, update));
             }
         }, Component.literal("ViaFabricPlus update available"),
             Component.literal("Installed: " + vfp.getMetadata().getVersion().getFriendlyString()
