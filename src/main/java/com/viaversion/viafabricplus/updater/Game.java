@@ -27,8 +27,12 @@ import net.minecraft.client.gui.screens.Screen;
 
 /** The calls that moved from Minecraft to Gui in 26.2. */
 final class Game {
+    static boolean loading(Minecraft mc) {
+        return mc.getOverlay() != null;
+    }
+
     static Screen screen(Minecraft mc) {
-        return mc.getOverlay() == null ? mc.screen : null;
+        return mc.screen;
     }
 
     static void setScreen(Minecraft mc, Screen screen) {
