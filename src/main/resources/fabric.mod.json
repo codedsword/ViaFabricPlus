@@ -39,6 +39,9 @@
   "icon": "assets/viafabricplus/icon.png",
   "environment": "client",
   "entrypoints": {
+    "preLaunch": [
+      "com.viaversion.viafabricplus.updater.CrashGuard"
+    ],
     "client": [
       "com.viaversion.viafabricplus.updater.UpdaterMod"
     ],

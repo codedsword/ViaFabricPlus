@@ -60,7 +60,14 @@ final class Updater {
     /** Updates are upstream's source plus this package from the fork, otherwise the first update would remove the updater. */
     private static final String FORK = "codedsword/ViaFabricPlus";
     private static final String PACKAGE = "src/main/java/com/viaversion/viafabricplus/updater";
-    private static final String ENTRYPOINT = "com.viaversion.viafabricplus.updater.UpdaterMod";
+    private static final String ENTRYPOINTS = """
+        "entrypoints": {
+            "preLaunch": [
+              "com.viaversion.viafabricplus.updater.CrashGuard"
+            ],
+            "client": [
+              "com.viaversion.viafabricplus.updater.UpdaterMod"
+            ],""";
 
     /** Our builds carry the commit in the version, upstream's in "vfp:implVersion" (git-viafabricplus-5.0.3:a26a5d1d). */
     private static final Pattern COMMIT = Pattern.compile("[+:]([0-9a-f]{7,40})$");
@@ -77,6 +84,10 @@ final class Updater {
     record Update(String branch, String sha, String version, int commits) {
         String stampedVersion() {
             return version + "+" + sha.substring(0, 12);
+        }
+
+        String jar() {
+            return "ViaFabricPlus-" + stampedVersion() + ".jar";
         }
     }
 
@@ -166,7 +177,7 @@ final class Updater {
         addUpdater(source, fork);
 
         // Starting the wrapper jar directly works on every OS without a shell or git
-        Process gradle = new ProcessBuilder(java(),
+        Process gradle = new ProcessBuilder(Swap.java(),
             "-cp", source.resolve("gradle/wrapper/gradle-wrapper.jar").toString(), "org.gradle.wrapper.GradleWrapperMain",
             "-g", work.resolve("gradle").toString(), "--no-daemon", "--console=plain",
             "-Dorg.gradle.jvmargs=-Xmx2G", "-Pproject_version=" + update.stampedVersion(), "assemble")
@@ -187,10 +198,7 @@ final class Updater {
             throw new IOException("Build failed with exit code " + gradle.exitValue());
         }
 
-        try (Stream<Path> jars = Files.list(source.resolve("build/libs"))) {
-            return jars.filter(jar -> jar.toString().endsWith(update.stampedVersion() + ".jar")).findFirst()
-                .orElseThrow(() -> new IOException("Build produced no mod jar"));
-        }
+        return source.resolve("build/libs").resolve(update.jar());
     }
 
     private static void download(String repo, String ref, Path target) throws IOException, InterruptedException {
@@ -215,10 +223,10 @@ final class Updater {
 
         Path modJson = source.resolve("src/main/resources/fabric.mod.json");
         String[] parts = Files.readString(modJson).split("\"entrypoints\": \\{", -1);
-        if (parts.length != 2 || parts[1].contains("\"client\": [")) { // verify() needs our entrypoint, so do not guess
+        if (parts.length != 2 || parts[1].contains("\"client\": [") || parts[1].contains("\"preLaunch\": [")) { // verify() needs our entrypoint, so do not guess
             throw new IOException("Upstream changed its entrypoints, the updater needs to be adapted");
         }
-        Files.writeString(modJson, parts[0] + "\"entrypoints\": {\n    \"client\": [\n      \"" + ENTRYPOINT + "\"\n    ]," + parts[1]);
+        Files.writeString(modJson, parts[0] + ENTRYPOINTS + parts[1]);
     }
 
     static void unzip(InputStream in, Path target) throws IOException {
@@ -252,7 +260,8 @@ final class Updater {
         if (!mod.get("id").getAsString().equals("viafabricplus")) {
             throw new IOException("Built jar is not ViaFabricPlus");
         }
-        if (!mod.getAsJsonObject("entrypoints").toString().contains(ENTRYPOINT)) {
+        String entrypoints = mod.getAsJsonObject("entrypoints").toString();
+        if (!entrypoints.contains(UpdaterMod.class.getName()) || !entrypoints.contains(CrashGuard.class.getName())) {
             throw new IOException("Built jar has no updater");
         }
         JsonObject depends = mod.getAsJsonObject("depends");
@@ -273,34 +282,11 @@ final class Updater {
         return VersionPredicate.parse(anyOf).stream().anyMatch(predicate -> predicate.test(version));
     }
 
-    /** Swaps when the game exits: until then it may still load classes from the installed jar. */
     private static void install(Path built, Path installed) throws IOException {
         Path target = installed.resolveSibling(built.getFileName());
         Path staged = installed.resolveSibling(built.getFileName() + ".new"); // Fabric only loads *.jar
-        byte[] swapClass;
-        try (InputStream in = Swap.class.getResourceAsStream("Swap.class")) {
-            swapClass = in.readAllBytes();
-        }
         Files.copy(built, staged, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            try {
-                Swap.swap(installed, staged, target);
-            } catch (IOException locked) { // Windows locks loaded jars until the process is gone
-                try { // run the helper from a copy, or it would lock the very jar it has to move
-                    Path classes = Files.createTempDirectory("vfp-swap");
-                    Path copy = classes.resolve(Swap.class.getName().replace('.', '/') + ".class");
-                    Files.createDirectories(copy.getParent());
-                    Files.write(copy, swapClass);
-                    new ProcessBuilder(java(), "-cp", classes.toString(), Swap.class.getName(),
-                        Long.toString(ProcessHandle.current().pid()), installed.toString(), staged.toString(), target.toString())
-                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                        .redirectError(ProcessBuilder.Redirect.DISCARD)
-                        .start();
-                } catch (IOException e) {
-                    e.printStackTrace(); // loggers may already be shut down
-                }
-            }
-        }));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> Swap.onExit(installed, CrashGuard.rollback(installed), staged, target)));
     }
 
     private static String headOf(String branch) throws IOException, InterruptedException {
@@ -322,10 +308,6 @@ final class Updater {
 
     private static Version version(String id) {
         return FabricLoader.getInstance().getModContainer(id).map(ModContainer::getMetadata).orElseThrow().getVersion();
-    }
-
-    private static String java() {
-        return Path.of(System.getProperty("java.home"), "bin", "java").toString();
     }
 
     private static void kill(Process process) {
